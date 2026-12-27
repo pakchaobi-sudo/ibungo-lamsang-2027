@@ -18,13 +18,52 @@ export default function HomePage() {
 }
 
 async function WorkspaceLoader() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!url || !anonKey || !url.startsWith('https://')) {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-12 text-sm text-amber-300">
+        Missing or invalid Vercel Environment Variables: check{' '}
+        <code>NEXT_PUBLIC_SUPABASE_URL</code> (must start with{' '}
+        <code>https://</code>) and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>,
+        then redeploy.
+      </main>
+    );
+  }
+
+  let userId: string | null = null;
+  let loadError: string | null = null;
+
+  try {
+    const supabase = await createServerSupabase();
+    const {
+      data: { user },
+      error,
+    } = await supabase.auth.getUser();
+
+    if (error && error.name !== 'AuthSessionMissingError') {
+      loadError = error.message;
+    } else {
+      userId = user?.id ?? null;
+    }
+  } catch (err) {
+    loadError = err instanceof Error ? err.message : 'Supabase connection failed';
+  }
+
+  if (loadError) {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-12 text-sm text-rose-300">
+        Server check message: {loadError}
+      </main>
+    );
+  }
+
+  if (!userId) {
+    redirect('/login');
+  }
+
   const supabase = await createServerSupabase();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) redirect('/login');
-
   const [
     { data: profile },
     { data: booths },
@@ -35,8 +74,8 @@ async function WorkspaceLoader() {
     supabase
       .from('profiles')
       .select('id, worker_code, display_name, role, assigned_booth_code')
-      .eq('id', user.id)
-      .single(),
+      .eq('id', userId)
+      .maybeSingle(),
     supabase
       .from('booths')
       .select('booth_code, station_name, target_two_way, target_three_way')
@@ -60,7 +99,9 @@ async function WorkspaceLoader() {
       .limit(20),
   ]);
 
-  if (!profile) redirect('/login');
+  if (!profile) {
+    redirect('/login');
+  }
 
   const snaps = await Promise.all(
     (rawSnaps ?? []).map(async (s) => {
@@ -81,4 +122,3 @@ async function WorkspaceLoader() {
     />
   );
 }
-
