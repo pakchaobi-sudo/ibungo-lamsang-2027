@@ -1,77 +1,83 @@
-'use client';
+import { Suspense } from 'react';
+import { redirect } from 'next/navigation';
+import { createServerSupabase } from '@/lib/supabase/server';
+import { TabletWorkspace } from '@/components/TabletWorkspace';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
-
-export default function LoginPage() {
-  const router = useRouter();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  async function handleSignIn(e: React.FormEvent) {
-    e.preventDefault();
-    setLoading(true);
-    setError(null);
-    const supabase = createClient();
-    const { error: signInError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-    setLoading(false);
-    if (signInError) {
-      setError(signInError.message);
-      return;
-    }
-    router.replace('/');
-    router.refresh();
-  }
-
+export default function HomePage() {
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
-        <p className="text-xs font-semibold uppercase tracking-wider text-teal-400">
-          17-Lamsang AC • Imphal West • 2027
-        </p>
-        <h1 className="mt-1 text-2xl font-bold text-white">Ibungo Field & Command</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Sign in on your iPad, Android tablet, or phone.
-        </p>
-
-        <form onSubmit={handleSignIn} className="mt-6 space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-300">Email</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-teal-500 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-300">Password</label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-teal-500 focus:outline-none"
-            />
-          </div>
-          {error && <p className="text-xs text-rose-400">{error}</p>}
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-xl bg-teal-600 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
-          >
-            {loading ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
-      </div>
-    </main>
+    <Suspense
+      fallback={
+        <main className="mx-auto max-w-7xl px-4 py-8 text-sm text-slate-400">
+          Loading Ibungo 2027 Tablet Command...
+        </main>
+      }
+    >
+      <WorkspaceLoader />
+    </Suspense>
   );
 }
 
+async function WorkspaceLoader() {
+  const supabase = await createServerSupabase();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) redirect('/login');
+
+  const [
+    { data: profile },
+    { data: booths },
+    { data: tasks },
+    { data: rawSnaps },
+    { data: leaderboard },
+  ] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, worker_code, display_name, role, assigned_booth_code')
+      .eq('id', user.id)
+      .single(),
+    supabase
+      .from('booths')
+      .select('booth_code, station_name, target_two_way, target_three_way')
+      .order('booth_number', { ascending: true }),
+    supabase
+      .from('field_tasks')
+      .select('id, task_code, title_en, pillar, booth_code, base_points')
+      .eq('is_active', true)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('task_proof_snaps')
+      .select(
+        'id, task_id, status, auto_flag_reason, distance_from_target_m, gps_accuracy_m, storage_path'
+      )
+      .in('status', ['pending', 'needs_review'])
+      .order('uploaded_at', { ascending: false })
+      .limit(20),
+    supabase
+      .from('v_worker_leaderboard')
+      .select('worker_code, display_name, assigned_booth_code, total_points')
+      .limit(20),
+  ]);
+
+  if (!profile) redirect('/login');
+
+  const snaps = await Promise.all(
+    (rawSnaps ?? []).map(async (s) => {
+      const { data } = await supabase.storage
+        .from('proof-snaps')
+        .createSignedUrl(s.storage_path, 300);
+      return { ...s, signedUrl: data?.signedUrl ?? null };
+    })
+  );
+
+  return (
+    <TabletWorkspace
+      profile={profile}
+      booths={booths ?? []}
+      tasks={tasks ?? []}
+      snaps={snaps}
+      leaderboard={leaderboard ?? []}
+    />
+  );
+}
